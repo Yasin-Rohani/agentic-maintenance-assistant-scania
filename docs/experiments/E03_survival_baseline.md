@@ -6,7 +6,8 @@
 | Scripts | `experiments/build_landmark_features.py`, `experiments/survival_baseline.py` |
 | Config | `configs/experiments/survival_baseline.yaml` |
 | Results | `results/E03_survival_baseline/` |
-| Status | Designed — awaiting run |
+| Status | Completed — hazard model worse than H; correct censoring alone does not remove the time shortcut |
+| Design commit | `9626b3d` (rules fixed before the run) |
 
 ## Question
 
@@ -74,8 +75,77 @@ Paired bootstrap (1,000 resamples, sigmoid probabilities) averaged over splits,
 
 ## Results
 
-_To be filled after the run._
+Run on commit `9626b3d`, three vehicle-disjoint splits (`original`, 1, 2).
+Landmarks: 94,200 from 23,550 vehicles (4 each); 19,973 (21.2%) have no
+defined class because they lie within 48 units of the end of a censored
+history — the points the classifier protocol discards.
+
+### Hazard training diagnostics (mean over splits)
+
+| Interval | Rows | Events | Cutoff AUC | Cutoff AUC (SH weights) | ESS (SH) |
+|---|---|---|---|---|---|
+| k1 (0,6] | 72,845 | 296 | 0.708 | 0.522 | 0.58 |
+| k2 (6,12] | 70,620 | 225 | 0.720 | 0.518 | 0.56 |
+| k3 (12,24] | 66,697 | 524 | 0.681 | 0.515 | 0.53 |
+| k4 (24,48] | 58,295 | 1,013 | 0.683 | 0.509 | 0.44 |
+
+### Validation, sigmoid calibration (mean over splits)
+
+| Arm | AP ≤48 | ROC-AUC ≤48 | AP class 4 | ROC-AUC class 4 | Cost (min-expected) | Cost @30% |
+|---|---|---|---|---|---|---|
+| A_classifier | 0.069 | 0.675 | 0.048 | 0.682 | 42,926 | 41,470 |
+| **H_classifier** | **0.103** | **0.727** | **0.069** | **0.723** | **39,335** | 38,414 |
+| S_hazard | 0.061 | 0.684 | 0.031 | 0.668 | 45,057 | 40,876 |
+| SH_hazard | 0.081 | 0.725 | 0.039 | 0.706 | 41,303 | 37,020 |
+
+### Paired bootstrap vs H_classifier (averaged over splits, 1,000 resamples)
+
+| Arm | Δ AP ≤48 [95% CI] | Δ AP class 4 [95% CI] | Δ cost [95% CI] |
+|---|---|---|---|
+| A_classifier | −0.035 [−0.065, −0.014] | −0.021 [−0.043, −0.002] | +3,615 [+1,855, +5,383] |
+| S_hazard | −0.045 [−0.080, −0.019] | −0.040 [−0.082, −0.008] | +5,724 [+4,078, +7,170] |
+| SH_hazard | −0.024 [−0.054, −0.001] | −0.031 [−0.067, −0.003] | +1,926 [+623, +3,377] |
+
+### Per-split differences (sigmoid)
+
+| Split | S − H, AP ≤48 | SH − H, AP ≤48 | SH − S, AP ≤48 | S − H, cost |
+|---|---|---|---|---|
+| original | −0.015 | −0.003 | +0.013 | +5,667 |
+| 1 | −0.045 | −0.020 | +0.025 | +6,624 |
+| 2 | −0.066 | −0.046 | +0.020 | +4,875 |
 
 ## Interpretation
 
-_To be filled after the run._
+- **Rule 0 met.** A and H reproduce E02 exactly (AP 0.0693 and 0.1032).
+- **Rule 3 met — the hazard model is worse than H.** S − H is negative for
+  AP ≤48, AP class 4 and cost, intervals exclude zero, and the direction holds
+  in all three splits (rule 5). Ranking is weaker too (ROC-AUC ≤48 0.684 vs
+  0.727), so this is not a calibration artefact. **H_classifier stays the main
+  model**; the hazard model is reported as a principled baseline.
+- **Rule 4 — direction consistent, not formally tested.** SH − S is positive
+  in every split (+0.013, +0.025, +0.020), but the script does not compute a
+  bootstrap interval for SH − S directly. Reported as a consistent direction,
+  not a confirmed effect; the interval is added in the next experiment.
+- **Correct censoring alone does not remove the shortcut.** S is not better
+  than A, the cutoff–event AUC inside every interval model stays 0.68–0.72,
+  and the H-style weights help the hazard model as well.
+
+### Revision of the E01 mechanism
+
+E01 attributed the shortcut to the snapshot-labelling protocol (discarding the
+late history of censored vehicles). E03 shows that explanation is
+**incomplete**: a model that uses that history correctly still suffers. The
+better-supported account is a **covariate shift in observation time** between
+training and Validation, combined with sensor features that encode elapsed
+time (E01 duration probe R² = 0.93). Aligning the time distribution helps both
+model families. The paper will use this account; the E01 report gets an
+update note.
+
+## Caveats
+
+1. The hazard model splits rare events over four interval models (225–1,013
+   events each); a single pooled person-period model with the interval as a
+   feature could be stronger and is not tested here.
+2. Hazard arms share the classifier's hyper-parameters, tuned for the
+   multiclass task, not for the interval models.
+3. SH − S lacks a direct bootstrap interval (see rule 4).
